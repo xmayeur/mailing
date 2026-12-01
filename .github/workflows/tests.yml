@@ -58,7 +58,7 @@ jobs:
     - uses: actions/checkout@v7
 
     - name: Cache pip downloads
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cache/pip
@@ -126,7 +126,7 @@ jobs:
         fetch-depth: 0
 
     - name: Cache pip downloads
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.cache/pip
         key: pip-sonar-ubuntu-py3.12-${{ hashFiles('poetry.lock') }}
@@ -165,7 +165,7 @@ jobs:
     - uses: actions/checkout@v7
 
     - name: Cache poetry/pip artifacts
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cache/pip
@@ -225,7 +225,7 @@ jobs:
     - uses: actions/checkout@v7
 
     - name: Cache pip downloads
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.cache/pip
         key: pip-badge-ubuntu-py3.12-${{ hashFiles('poetry.lock') }}
