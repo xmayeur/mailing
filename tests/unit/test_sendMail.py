@@ -320,10 +320,16 @@ class TestEmailBuilding:
         # The temporary HTML (derived from the .md) must be removed
         assert removed.get("p") == str(md_file).replace(".md", ".html")
 
-        # HTML body is attached inside a multipart/related part
-        related_parts = [
+        # HTML body is attached inside multipart/alternative → multipart/related
+        alternative = [
             p
             for p in msg.get_payload()  # type: ignore[union-attr]
+            if not isinstance(p, str) and p.get_content_subtype() == "alternative"
+        ]
+        assert alternative, "Expected a multipart/alternative part (plain + HTML)"
+        related_parts = [
+            p
+            for p in alternative[0].get_payload()  # type: ignore[union-attr]
             if not isinstance(p, str) and p.get_content_subtype() == "related"
         ]
         assert related_parts, "Expected a multipart/related part with HTML body"

@@ -128,6 +128,39 @@ if filters:
 persistence.clear_filters()
 ```
 
+## Deliverability (Optional)
+
+These keys help mail reach the inbox instead of the spam folder:
+
+```yaml
+artscroises:
+  unsubscribe_url: "https://artscroises.be/desinscription"  # https link: enables one-click unsubscribe (RFC 8058)
+  unsubscribe_footer: >-                                    # HTML added at the bottom of every mail
+    Vous recevez ce message car vous êtes membre d'Arts Croisés.
+    <a href="${unsubscribe_url}">Se désinscrire</a>
+  list_id: '"Arts Croisés" <newsletter.artscroises.be>'     # default: "<sendername>" <profile.sender-domain>
+  dkim_selector: "ovhemp1172297-selector1"                  # lets --spam-check verify the real DKIM key
+```
+
+- `unsubscribe_url`: without it, the `List-Unsubscribe` header only has a mailto link and
+  no one-click header is sent.
+- `unsubscribe_footer`: `${unsubscribe_url}` becomes `unsubscribe_url`, or the mailto link when
+  there is none; `${unsubscribe_mailto}` is always the mailto link. The footer also appears in the
+  plain-text version. Without this key, no footer is added.
+- Every mail gets a `List-Id` header; set `list_id` only to override the generated one.
+
+### Spam check before sending
+
+```bash
+python src/sendMail.py --profile artscroises --spam-check -x data/newsletter.html   # report only
+python src/sendMail.py --profile artscroises --spam-check data/newsletter.html      # send unless a check fails
+```
+
+The report covers SPF, DKIM and DMARC records, headers, size and attachments, image/text balance,
+a visible unsubscribe line, links, and a SpamAssassin score. `--force` sends despite failures.
+SpamAssassin runs through `spamc` on the PATH, or a running Docker container named `spamd`;
+`--spam-remote` uses Postmark's free hosted SpamAssassin instead (it sends the mail content to Postmark).
+
 ## Usage Examples
 
 ### Send Email via Artscroises Profile

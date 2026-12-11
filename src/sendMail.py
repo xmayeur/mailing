@@ -60,6 +60,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 import gspread
+import html2text
 import markdown2 as md
 import requests
 import yaml
@@ -75,6 +76,7 @@ from PIL import Image
 
 import googleDriveLib as gd  # noqa: N813
 from profile_manager import Profile, ProfileLoadError
+from spam_check import SpamCheckOptions, Status, run_spam_check
 
 DEFAULT_LOG_FORMAT = "%(asctime)s | %(levelname)s | %(message)s"
 NETWORK_TIMEOUT_SECONDS = 30
@@ -841,6 +843,57 @@ def md2html(file_path: str, styles: str | None = None, embed_styles: bool = Fals
     return file_path
 
 
+def _unsubscribe_links(param: Any) -> tuple[str | None, str]:
+    """Return (https unsubscribe URL or None, mailto unsubscribe link) for the profile."""
+    mailto = f"mailto:{param.sender}?subject=unsubscribe"
+    url = str(getattr(param, "unsubscribe_url", "") or "")
+    return (url if url.startswith("https://") else None), mailto
+
+
+_FOOTER_MARKER = "data-unsubscribe-footer"
+
+
+def add_unsubscribe_footer(message: str, param: Any) -> str:
+    """Append the profile's ``unsubscribe_footer`` to the body; return *message* unchanged without one.
+
+    The footer is HTML written in the profile. ``${unsubscribe_url}`` becomes the
+    profile's https ``unsubscribe_url`` (or the mailto link when there is none) and
+    ``${unsubscribe_mailto}`` the mailto link. In an HTML body it goes just before
+    ``</body>``, inside a marked ``<div>`` so a body that already holds it (an HTML
+    file saved from an earlier send) does not get it twice. A plain-text body gets
+    the footer converted to text.
+    """
+    footer = str(getattr(param, "unsubscribe_footer", "") or "").strip()
+    if not footer or not message or _FOOTER_MARKER in message:
+        return message
+    url, mailto = _unsubscribe_links(param)
+    footer = footer.replace("${unsubscribe_url}", url or mailto).replace("${unsubscribe_mailto}", mailto)
+    if "<html" not in message:
+        return f"{message.rstrip()}\n\n-- \n{html_to_text(footer)}"
+    block = (
+        f'<div {_FOOTER_MARKER}="1" style="margin-top:2em;padding-top:1em;border-top:1px solid #ccc;'
+        f'font-size:smaller;color:#666">{footer}</div>'
+    )
+    idx = message.lower().rfind("</body>")
+    return f"{message[:idx]}{block}\n{message[idx:]}" if idx >= 0 else message + block
+
+
+def _list_id(param: Any) -> str:
+    """Return the RFC 2919 List-Id: ``Sender name <profile.sender-domain>``.
+
+    A profile may set ``list_id`` to override the generated value. Mailing-list
+    headers tell receivers the mail is a list, not a one-to-one message.
+    """
+    custom = getattr(param, "list_id", None)
+    if custom:
+        return str(custom)
+    domain = str(param.sender).rpartition("@")[2].lower() or "localhost"
+    label = re.sub(r"[^a-z0-9-]+", "-", str(getattr(param, "profile", None) or "newsletter").lower()).strip("-")
+    name = str(getattr(param, "sendername", "") or "").replace('"', "")
+    list_label = f"<{label or 'newsletter'}.{domain}>"
+    return f'"{name}" {list_label}' if name else list_label
+
+
 def _set_email_headers(
     msg: MIMEMultipart,
     param: Any,
@@ -852,9 +905,14 @@ def _set_email_headers(
     """Populate standard headers on *msg* and return the (possibly swapped) to/bcc pair."""
     msg["Subject"] = subject
     msg["From"] = formataddr((param.sendername, param.sender))
-    unsubscribe_mail = f"mailto:{param.sender}?subject=unsubscribe"
-    msg["List-Unsubscribe"] = f"<{unsubscribe_mail}>"
-    msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    msg["List-Id"] = _list_id(param)
+    unsubscribe_url, unsubscribe_mail = _unsubscribe_links(param)
+    if unsubscribe_url:
+        # RFC 8058: one-click unsubscribe is only valid with an https URI.
+        msg["List-Unsubscribe"] = f"<{unsubscribe_url}>, <{unsubscribe_mail}>"
+        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    else:
+        msg["List-Unsubscribe"] = f"<{unsubscribe_mail}>"
     if param.max_addr_per_mail == 1:
         to = bcc  # type: ignore
         bcc = None
@@ -866,8 +924,9 @@ def _set_email_headers(
     if bcc:
         msg["Bcc"] = bcc
     msg["Date"] = email.utils.formatdate(localtime=True)
-    if hasattr(param, "domain"):
-        msg["Message-ID"] = email.utils.make_msgid(idstring=str(uuid4()), domain=param.domain)
+    # A missing Message-ID raises spam scores; fall back to the sender's domain.
+    msgid_domain = getattr(param, "domain", None) or str(param.sender).rpartition("@")[2] or None
+    msg["Message-ID"] = email.utils.make_msgid(idstring=str(uuid4()), domain=msgid_domain)
     return to, bcc
 
 
@@ -915,27 +974,60 @@ def _attach_body(
     message: str,
     all_inline_images: list[Any],
 ) -> None:
-    """Attach the message body and any inline images to *msg*."""
+    """Attach the message body and any inline images to *msg*.
+
+    An HTML body is sent as ``multipart/alternative``: a text/plain version
+    first, then the ``multipart/related`` HTML with its inline images. HTML-only
+    mail is scored as spam (SpamAssassin MIME_HTML_ONLY) and is unreadable in
+    text-only clients.
+    """
     if not message:
         return
     if "<html" in message:
         msg_related.attach(MIMEText(message, "html"))
-        for img_info in all_inline_images:
-            try:
-                with open(img_info["path"], "rb") as f:
-                    img_part = MIMEImage(f.read())
-                img_part.add_header("Content-ID", f"<{img_info['cid']}>")
-                img_part.add_header(
-                    "Content-Disposition",
-                    "inline",
-                    filename=os.path.basename(img_info["path"]),
-                )
-                msg_related.attach(img_part)
-            except (OSError, TypeError):
-                log.exception(f"Error attaching inline image {img_info['path']}")
-        msg.attach(msg_related)
+        _attach_inline_images(msg_related, all_inline_images)
+        alternative = MIMEMultipart("alternative")
+        alternative.attach(MIMEText(html_to_text(message), "plain", "utf-8"))
+        alternative.attach(msg_related)
+        msg.attach(alternative)
     else:
         msg.attach(MIMEText(message, "plain"))
+
+
+def _attach_inline_images(msg_related: MIMEMultipart, all_inline_images: list[Any]) -> None:
+    """Attach each inline image to *msg_related* under its Content-ID."""
+    for img_info in all_inline_images:
+        try:
+            with open(img_info["path"], "rb") as f:
+                img_part = MIMEImage(f.read())
+            img_part.add_header("Content-ID", f"<{img_info['cid']}>")
+            img_part.add_header(
+                "Content-Disposition",
+                "inline",
+                filename=os.path.basename(img_info["path"]),
+            )
+            msg_related.attach(img_part)
+        except (OSError, TypeError):
+            log.exception(f"Error attaching inline image {img_info['path']}")
+
+
+def html_to_text(html: str) -> str:
+    """Convert an HTML mail body to readable plain text for the text/plain part.
+
+    Images are dropped (inline ``cid:`` images mean nothing in plain text),
+    links are kept as Markdown ``[text](url)``, and lines are not hard
+    wrapped so mail clients can reflow them.
+    """
+    converter = html2text.HTML2Text()
+    converter.body_width = 0
+    converter.ignore_images = True
+    converter.ignore_emphasis = True
+    converter.unicode_snob = True
+    text = str(converter.handle(html))
+    # Drop Markdown hard-break spaces and the blank runs left by Quill's empty <p><br></p>.
+    # Also drop heading markers left alone by empty <h1>-<h6> tags.
+    text = "\n".join("" if re.fullmatch(r"#+", line.strip()) else line.rstrip() for line in text.splitlines())
+    return re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
 
 
 def build_email(
@@ -1008,6 +1100,8 @@ def build_email(
     elif merge_row is not None and merge_header is not None:
         message = format_message(message, merge_row, merge_header)
 
+    # After merge substitution, so the footer's own ${...} placeholders are not blanked.
+    message = add_unsubscribe_footer(message, param)
     _attach_body(msg, msg_related, message, all_inline_images)
 
     # None → "" so the header swap (_set_email_headers may set bcc=None)
@@ -1016,6 +1110,75 @@ def build_email(
     msg._temp_dirs = temp_dirs  # type: ignore
 
     return msg, recipients
+
+
+def _collect_attachments(param: Any) -> list[str]:
+    """Combine the HTML/Markdown file(s) and user-selected attachments (T016).
+
+    ``param.file`` is already a list (from the CLI or editor.py).
+    """
+    all_attachments: list[str] = list(param.file) if param.file else []
+    if hasattr(param, "attachment") and param.attachment:
+        if isinstance(param.attachment, list):
+            all_attachments.extend(param.attachment)
+        else:
+            all_attachments.append(param.attachment)
+    return all_attachments
+
+
+def _cleanup_temp_dirs(msg: MIMEMultipart, verbose: bool = False) -> None:
+    """Remove the temporary image folders that build_email recorded on *msg*."""
+    for d in getattr(msg, "_temp_dirs", []):
+        try:
+            shutil.rmtree(d)
+            if verbose:
+                log.info(f"Dossier temporaire supprimé : {d}")
+        except OSError:
+            log.exception(f"Erreur lors du nettoyage de {d}")
+
+
+def build_preview_message(param: Any) -> MIMEMultipart:
+    """Build the mailing exactly as sent, with merge fields blanked and no subscriber data.
+
+    The caller must pass the result to :func:`_cleanup_temp_dirs` when done.
+    """
+    attachments = _collect_attachments(param)
+    msg, _recipients = build_email(
+        param=param,
+        subject=str(param.subject or ""),
+        message=param.message or "",
+        bcc=str(param.sender),
+        attachments=attachments if attachments else None,
+        blank_merge=True,
+    )
+    return msg
+
+
+def run_pre_send_spam_check(param: Any) -> bool:
+    """Print the spam-check report; return False when sending should stop.
+
+    Sending stops when a check fails, unless ``--force`` was given.
+    """
+    msg = build_preview_message(param)
+    try:
+        report = run_spam_check(
+            msg,
+            SpamCheckOptions(
+                sender=str(param.sender),
+                smtp_host=getattr(param, "smtp_host", None),
+                dkim_selector=getattr(param, "dkim_selector", None),
+                allow_remote=bool(getattr(param, "spam_remote", False)),
+            ),
+        )
+    finally:
+        _cleanup_temp_dirs(msg)
+    print(report.format())  # noqa: T201 — user-facing CLI report; the logger has no console handler
+    log.info(f"Spam check: {report.count(Status.FAIL)} fail, {report.count(Status.WARN)} warn")
+    if report.has_failures and not getattr(param, "force", False):
+        log.error("Spam check failed: mailing not sent (use --force to send anyway)")
+        print("Mailing not sent: fix the FAIL lines above, or add --force to send anyway.")  # noqa: T201
+        return False
+    return True
 
 
 def _build_and_send(param: Any, addressees: list[Any], row: list[Any], header: list[str]) -> bool:
@@ -1034,14 +1197,7 @@ def _build_and_send(param: Any, addressees: list[Any], row: list[Any], header: l
         log.info("do not sent activated")
         return False
     blank_merge = len(addressees) > 1
-    # Combine HTML file + user-selected attachments (T016: Integrate attachments)
-    # param.file is already a list (from editor.py line 1332)
-    all_attachments: list[str] = list(param.file) if param.file else []
-    if hasattr(param, "attachment") and param.attachment:
-        if isinstance(param.attachment, list):
-            all_attachments.extend(param.attachment)
-        else:
-            all_attachments.append(param.attachment)
+    all_attachments = _collect_attachments(param)
     msg, recipients = build_email(
         param=param,
         subject=str(param.subject or ""),
@@ -1059,13 +1215,7 @@ def _build_and_send(param: Any, addressees: list[Any], row: list[Any], header: l
         else:
             return send_gmail(get_gmail_service(param), message=msg) is not None
     finally:
-        for d in getattr(msg, "_temp_dirs", []):
-            try:
-                shutil.rmtree(d)
-                if param.verbose:
-                    log.info(f"Dossier temporaire supprimé : {d}")
-            except OSError:
-                log.exception(f"Erreur lors du nettoyage de {d}")
+        _cleanup_temp_dirs(msg, bool(param.verbose))
 
 
 def _skip_to_index(reader: Any, from_index: int) -> int:
@@ -1680,6 +1830,9 @@ def process_profile(args: Any) -> str:
     if cancel_event is not None:
         param.cancel_event = cancel_event
 
+    if getattr(param, "spam_check", False) and not run_pre_send_spam_check(param):
+        return "Error"
+
     mailing_result = generate_mailing(param)
     if mailing_result == "CANCELLED":
         return "CANCELLED"
@@ -1828,6 +1981,17 @@ def setup_argparse() -> argparse.Namespace:
     parser.add_argument("--profile", help="mail profile", default="default")
     parser.add_argument("--md2html", action="store_true", help="convert md file to html & exit")
     parser.add_argument("--keep-html", action="store_true", help="keep the generated html file")
+    parser.add_argument(
+        "--spam-check",
+        action="store_true",
+        help="check spam risk before sending; stops on failure (add -x for the report only)",
+    )
+    parser.add_argument(
+        "--spam-remote",
+        action="store_true",
+        help="when spamc is not installed, score with Postmark's hosted SpamAssassin (sends the content to Postmark)",
+    )
+    parser.add_argument("--force", action="store_true", help="send even when the spam check fails")
     return parser.parse_args()
 
 

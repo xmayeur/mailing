@@ -246,10 +246,8 @@ class TestMergeFieldHtmlAttachment:
         return str(html_file)
 
     def _payload(self, msg: Any) -> str:
-        """Extract the decoded body text from the MIME tree (mixed → related → text)."""
-        part = msg
-        while part.is_multipart():
-            part = part.get_payload(0)
+        """Extract the decoded HTML body from the MIME tree (mixed → alternative → related → html)."""
+        part = next(p for p in msg.walk() if p.get_content_type() == "text/html")
         decoded = part.get_payload(decode=True)
         charset = part.get_content_charset() or "utf-8"
         return decoded.decode(charset) if decoded is not None else str(part.get_payload())

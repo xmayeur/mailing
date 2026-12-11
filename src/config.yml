@@ -5,6 +5,10 @@ artscroises:
   SA: artscroisesServiceAccount
   domain: artscroises.be
   styles: ./css/styles.css
+  dkim_selector: ovhemp1172297-selector1
+  unsubscribe_footer: "Vous recevez ce message parce que vous \xEAtes membre ou ami\xB7e des\
+    \ Arts Crois\xE9s asbl. Pour ne plus recevoir nos messages : <a href=\"${unsubscribe_url}\">se\
+    \ d\xE9sinscrire</a>."
   filter:
     email: is not empty
     status: is active
@@ -33,6 +37,9 @@ cambristi:
   pause: 1
   sendername: I Cambristi ASBL
   sender: icambristi@gmail.com
+  unsubscribe_footer: "Vous recevez ce message parce que vous \xEAtes ou avez \xE9t\xE9 membre\
+    \ d'I Cambristi. <a href=\"${unsubscribe_url}\">Se d\xE9sinscrire</a> \xB7 <a href=\"${unsubscribe_url}\">Uitschrijven</a>\
+    \ \xB7 <a href=\"${unsubscribe_url}\">Unsubscribe</a>"
   members: https://www.cambristi.com/_functions/members/
   SHEETID: cambristiMemberSheetID
   filter:
