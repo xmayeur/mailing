@@ -10,7 +10,9 @@ Bulk email campaign management tool for organizations (mailing lists, newsletter
 python src/sendMail.py --profile <profile_name> -s "Subject" [options] [files...]
 ```
 
-Key flags: `-t` (test mode), `-x` (dry run), `-db` (CSV database), `-f/-to` (index range), `-mh` (rate limit), `-md2html` (markdown→HTML).
+Key flags: `-t` (test mode), `-x` (dry run), `-db` (CSV database), `-f/-to` (index range), `-mh` (rate limit), `-md2html` (markdown→HTML), `--spam-check` (pre-send spam report, stops on FAIL; `--force` overrides, `--spam-remote` uses Postmark).
+
+Default config is `~/.config/sendMail.yml` (the live one); `src/config.yml` is a reference copy — `-cfg` selects another file.
 
 ## Key files
 
@@ -20,6 +22,7 @@ Key flags: `-t` (test mode), `-x` (dry run), `-db` (CSV database), `-f/-to` (ind
 | `src/editor.py`         | WYSIWYG HTML editor GUI (PyQt6 + Quill.js) — compose/edit newsletters             |
 | `src/profile_manager.py` | Profile loading and vault integration — SMTP credential management                |
 | `src/googleDriveLib.py` | Google Drive integration (download/upload/rename)                                 |
+| `src/spam_check.py`     | Pre-send spam checks: DNS (SPF/DKIM/DMARC), headers, content, links, SpamAssassin |
 | `config.yml`            | Email profiles — SMTP/IMAP settings, rate limits, filtering rules                 |
 
 ## Profile Loading Architecture (008-fix-profile-loading)
@@ -123,7 +126,7 @@ Note: the editor binary is ~80–150 MB due to Chromium (QWebEngine). It is buil
 
 `pyproject.toml` (PEP 621, Python 3.12+) + `poetry.lock` — single source of truth; no `requirements*.txt` files are committed (CI exports `requirements-ci.txt` from `poetry.lock`).
 
-Core: `google-api-python-client`, `gspread`, `beautifulsoup4`, `markdown2`, `pillow`, `pyyaml`, `get-hc-secrets`
+Core: `google-api-python-client`, `gspread`, `beautifulsoup4`, `markdown2`, `pillow`, `pyyaml`, `get-hc-secrets`, `html2text`, `dnspython`
 Dev: `pytest`, `pytest-cov`, `mypy`, `ruff`, `behave`
 
 ## Running tests

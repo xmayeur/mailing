@@ -46,6 +46,8 @@ them through `sendMail`.
 - ✍️ **Standalone newsletter editor** with live HTML preview and sendMail-compatible output
 - 🔍 **Advanced filter validation** with real-time syntax checking and field verification
 - 🏷️ **Database merge fields** — personalize each email with subscriber data (`${FIELD}`)
+- 🛡️ **Pre-send spam check** — SPF/DKIM/DMARC, content and SpamAssassin report before anything is sent (`--spam-check`)
+- 📬 **Deliverability built in** — plain-text alternative, `List-Id`, one-click unsubscribe and an unsubscribe footer
 
 ## Editor
 
@@ -118,6 +120,8 @@ poetry install
 - pillow
 - pyyaml
 - get-hc-secrets (vault integration)
+- html2text (plain-text version of HTML mail)
+- dnspython (DNS checks of `--spam-check`)
 
 **Editor** (WYSIWYG newsletter editor):
 - PyQt6 (≥6.7.0)
@@ -148,6 +152,10 @@ myProfile:
   max_mails_per_hour: 1000                          # maximum emails to send per hour
   max_addr_per_mail: 50                             # maximum number of addresses per mail
   pause: 3                                          # pause duration in seconds between operations
+  unsubscribe_url: "https://example.com/unsubscribe" # (optional) https link: enables one-click unsubscribe
+  unsubscribe_footer: 'To unsubscribe: <a href="${unsubscribe_url}">click here</a>'  # (optional) HTML added at the bottom of every mail
+  list_id: '"My Newsletter" <news.example.com>'     # (optional) default: "<sendername>" <profile.sender-domain>
+  dkim_selector: "selector1"                        # (optional) lets --spam-check verify the real DKIM key
   filter: # Filtering options - see below for details
     email: is not empty
     status: is active
@@ -272,6 +280,14 @@ python src/sendMail.py --profile <profile_name> [options] [files...]
 | `-p, --pause`               | integer | Pause duration in seconds between operations (default: 3) |
 | `-w, --wait`                | integer | Wait x minutes before starting to send mail               |
 
+#### Spam Check Options
+
+| Argument        | Type | Description                                                                                       |
+|-----------------|------|---------------------------------------------------------------------------------------------------|
+| `--spam-check`  | flag | Print a spam-risk report before sending and stop if a check fails (with `-x`: report only)        |
+| `--spam-remote` | flag | When no local SpamAssassin is found, score with Postmark's hosted SpamAssassin (sends the content) |
+| `--force`       | flag | Send even when the spam check fails                                                               |
+
 #### Other Options
 
 | Argument    | Type | Description                              |
@@ -376,6 +392,25 @@ python src/sendMail.py --profile artscroises \
     newsletter.pdf
 ```
 
+### Example 9: Spam Check Before Sending
+
+Check the newsletter without sending anything, then send if no check fails:
+
+```bash
+python src/sendMail.py --profile artscroises -s "Newsletter" --spam-check -x newsletter.html
+python src/sendMail.py --profile artscroises -s "Newsletter" --spam-check newsletter.html
+```
+
+### Example 10: Test Send to a Single Address
+
+When the test group in the database is empty, use a one-row CSV with the columns the
+profile's `filter_test` uses:
+
+```bash
+printf 'email,title\nme@example.com,test\n' > /tmp/test.csv
+python src/sendMail.py --profile cambristi -t -db /tmp/test.csv -s "Test" newsletter.html
+```
+
 ## Database Structure
 
 ### Google Sheets Format
@@ -447,6 +482,53 @@ The system can automatically download attachments from Google Drive:
 3. Run without specifying files - they'll be downloaded automatically
 4. After successful sending, files are renamed with `published_` prefix
 
+## Deliverability and Spam Check
+
+### What every mail contains
+
+- **HTML and plain text**: HTML mail is sent as `multipart/alternative`, with a plain-text version made by
+  `html2text` before the HTML part (HTML-only mail is scored as spam)
+- **`List-Id`**: `"<sendername>" <profile.sender-domain>`, or the profile's `list_id`
+- **`List-Unsubscribe`**: a mailto link to the sender; with an `https://` `unsubscribe_url` in the profile, that
+  link too, plus the one-click `List-Unsubscribe-Post` header (RFC 8058)
+- **Unsubscribe footer**: the profile's `unsubscribe_footer`, added at the bottom of the body
+  (`${unsubscribe_url}` and `${unsubscribe_mailto}` are replaced)
+- **`Message-ID`**: always set, on the profile's `domain` or the sender's domain
+
+See [PROFILES.md](docs/PROFILES.md#deliverability-optional) for the profile keys.
+
+### The `--spam-check` report
+
+`--spam-check` builds the mail exactly as it will be sent (merge fields blanked, so no subscriber data), prints
+one PASS/WARN/FAIL line per check, and stops the run if any check fails, unless `--force` is given:
+
+| Area         | Checks                                                                                              |
+|--------------|-----------------------------------------------------------------------------------------------------|
+| DNS          | SPF, DKIM (`dkim_selector` or common selectors), DMARC including `rua=`; free-mail sender via another SMTP |
+| Headers      | Subject wording, From display name, Message-ID, List-Id, List-Unsubscribe                           |
+| Content      | Plain-text part, HTML size (Gmail clips above 102 KB), message size (warn above 1 MB), attachments  |
+| Readability  | Image/text balance (SpamAssassin `HTML_IMAGE_ONLY` rules), visible unsubscribe line                 |
+| Links        | URL shorteners, plain `http://`, raw IP addresses, link text showing another site                   |
+| SpamAssassin | Score out of 5.0 and the rules that fired                                                           |
+
+A score taken before sending always includes `FORGED_GMAIL_RCVD` (+1.0) for Gmail senders: the unsent copy
+has no `Received` headers yet. Inbox placement also depends on the sender's reputation, which no local check
+can see.
+
+### Local SpamAssassin with Docker
+
+Homebrew has no SpamAssassin formula. Run it in a container named `spamd`; sendMail finds it automatically:
+
+```bash
+docker run -d --name spamd --restart unless-stopped debian:bookworm-slim sh -c \
+  "apt-get update && apt-get install -y --no-install-recommends spamassassin spamd spamc ca-certificates gnupg \
+   && (sa-update || true) && exec spamd --listen=127.0.0.1 --username=nobody --allowed-ips=127.0.0.1"
+```
+
+The first start takes a minute or two. Keep Docker running; if the SpamAssassin line shows SKIP, run
+`docker start spamd`. A `spamc` on the `PATH` is used first if there is one. Without Docker, `--spam-remote` uses
+Postmark's free hosted SpamAssassin, which receives the mail content.
+
 ## Best Practices
 
 1. **Always test first**: Use `-t` flag to send to test group before production
@@ -456,6 +538,7 @@ The system can automatically download attachments from Google Drive:
 5. **Batch processing**: Use `-f` and `-to` for large lists to process in chunks
 6. **Backup data**: Keep backups of your subscriber database
 7. **Test HTML**: Preview HTML templates in email clients before sending
+8. **Check spam risk**: Run `--spam-check -x` before each campaign; link large files instead of attaching them
 
 ## Troubleshooting
 
@@ -476,6 +559,18 @@ The system can automatically download attachments from Google Drive:
 - Verify HTML syntax is valid
 - Check image paths are relative and correct
 - Test with simple text email first
+
+### Mail Lands in Spam
+
+- Run `--spam-check -x` and fix the FAIL and WARN lines
+- Add text around images: below ~1200 characters of text, SpamAssassin's `HTML_IMAGE_ONLY` rules add up to 2 points
+- Put large PDFs on a website and link to them; multi-MB mails sent to many Bcc recipients look like bulk mail
+- Microsoft rejections that name your provider's IP come from a shared-IP blocklist; content changes do not help
+
+### Test Mode Sends to Nobody
+
+`-t` uses the profile's `filter_test`. If no database row matches it (e.g. no row with `title` = `test`), the
+run ends with "0 adresses traitées". Add a test row to the database, or use a one-row CSV (Example 10).
 
 ### Database Connection Issues
 
@@ -611,6 +706,13 @@ Contributions are welcome! Please follow the existing code style and include tes
 ## Changelog
 
 All notable changes to this project will be documented here.
+
+### 2026-12-11
+
+- Added `--spam-check` (with `--spam-remote` and `--force`): pre-send spam-risk report with SPF/DKIM/DMARC,
+  content checks and a SpamAssassin score.
+- HTML mail now includes a plain-text alternative, a `List-Id` header and an optional unsubscribe footer
+  (`unsubscribe_footer`); one-click unsubscribe is only announced with an `https://` `unsubscribe_url`.
 
 ### 2026-02-11
 

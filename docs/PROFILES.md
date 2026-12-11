@@ -6,7 +6,9 @@ Email profiles manage SMTP configuration, styling, and filtering for email campa
 
 ## Profile Structure
 
-Each top-level key in `config.yml` is a profile name:
+Each top-level key in `config.yml` is a profile name. The command line reads `~/.config/sendMail.yml` by
+default (`-cfg` picks another file); `src/config.yml` in the repository is a reference copy, so add new keys
+to the file you actually use:
 
 ```yaml
 artscroises:
@@ -160,6 +162,8 @@ The report covers SPF, DKIM and DMARC records, headers, size and attachments, im
 a visible unsubscribe line, links, and a SpamAssassin score. `--force` sends despite failures.
 SpamAssassin runs through `spamc` on the PATH, or a running Docker container named `spamd`;
 `--spam-remote` uses Postmark's free hosted SpamAssassin instead (it sends the mail content to Postmark).
+See the README's [Deliverability and Spam Check](../README.md#deliverability-and-spam-check) section for the
+Docker command and for how to read the report.
 
 ## Usage Examples
 

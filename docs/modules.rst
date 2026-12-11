@@ -10,3 +10,4 @@ sendMail
    filter_validator
    schema_provider
    filter_matcher
+   spam_check
