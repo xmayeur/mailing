@@ -310,6 +310,25 @@ python src/sendMail.py --profile newsletter -t \
   newsletters/2026-05-17.html
 ```
 
+### Check for Spam Risk Before Sending
+
+Add `--spam-check` to see how the newsletter will be judged. With `-x`, nothing is sent:
+
+```bash
+python src/sendMail.py --profile newsletter --spam-check -x \
+  -s "May Newsletter 2026" \
+  newsletters/2026-05-17.html
+```
+
+The report lists the sender's DNS records (SPF, DKIM, DMARC), the headers, the content and a
+SpamAssassin score. Without `-x`, the mailing is sent only if no line is FAIL (`--force` overrides).
+Common fixes in the editor: write more text around images (aim for 1200+ characters), and link
+large PDFs instead of attaching them.
+
+Every mail also gets a plain-text version and, if the profile has an `unsubscribe_footer`, an
+unsubscribe line at the bottom: you don't need to add one in the editor. See
+[PROFILES.md](PROFILES.md#deliverability-optional).
+
 ### Using Database Preview Filter
 
 1. Set up the filter in the editor's Send Dialog and click **Apply Filter**
@@ -359,6 +378,15 @@ python src/sendMail.py --profile newsletter \
   -s "Test Newsletter" \
   -t \
   newsletters/test.html
+```
+
+If the test group is empty (no database row matches `filter_test`), the run reports
+"0 adresses traitées" and sends nothing. Use a one-row CSV instead:
+
+```bash
+printf 'email,title\nme@example.com,test\n' > /tmp/test.csv
+python src/sendMail.py --profile newsletter -t -db /tmp/test.csv \
+  -s "Test Newsletter" newsletters/test.html
 ```
 
 ### Image Best Practices
